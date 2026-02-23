@@ -104,6 +104,32 @@ class LaTeXResultMerger:
                 fix_count += len(matches)
                 logger.debug(f"修复了 {len(matches)} 个中文后的%符号")
             
+            # 修复1b：处理LLM引入的裸露#字符（LaTeX特殊字符，必须转义为\#）
+            # 仅匹配：不在 \# 形式中，且不是命令参数占位符 #1 #2 等的裸露#
+            pattern_hash = r'(?<!\\)#(?![0-9])'
+            hash_matches = re.findall(pattern_hash, fixed_content)
+            if hash_matches:
+                fixed_content = re.sub(pattern_hash, r'\\#', fixed_content)
+                fix_count += len(hash_matches)
+                logger.debug(f"修复了 {len(hash_matches)} 个未转义的#字符")
+
+            # 修复1c：去除\\caption{}参数内的空白行
+            # LaTeX的\\caption命令不接受段落分隔符（空行），否则导致编译错误
+            def _fix_caption_blank_lines(m):
+                inner = m.group(1)
+                new_inner = re.sub(r'\n[ \t]*\n', ' ', inner)
+                return r'\caption{' + new_inner + '}'
+            content_before_cap = fixed_content
+            fixed_content = re.sub(
+                r'\\caption\{(.*?)\}',
+                _fix_caption_blank_lines,
+                fixed_content,
+                flags=re.DOTALL
+            )
+            if fixed_content != content_before_cap:
+                fix_count += 1
+                logger.debug("修复了\\caption参数中的空白行")
+
             # 修复2：修复命令和花括号之间的多余空格（保守处理）
             # 只处理常见命令
             common_commands = ['section', 'subsection', 'chapter', 'title', 'author', 

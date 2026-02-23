@@ -221,6 +221,8 @@ class TranslationManager:
 - Please translate according to the specific requirements given by {user_requirements}. 
 - Maintain the accuracy of the output LaTeX format and ensure that LaTeX commands (such as \\section, \\cite, \\begin, \\item, etc.) are not modified. 
 - Do not translate the content within formulas and tables, and maintain the correctness of the LaTeX format. 
+- In LaTeX, the hash character # is a special character and must always be written as \\# unless it is a command parameter placeholder like #1 or #2. Never introduce a bare # that is not preceded by a backslash. 
+- The \\caption{{}} command must not contain blank lines (empty lines). Keep its content in a single paragraph without any empty line breaks. 
 === 
 The following is the LaTeX text fragment that needs to be translated: 
 
@@ -240,6 +242,8 @@ translated content
 - For special or rare professional terms, please add parentheses after the translation to indicate the original English term. 
 - Maintain the accuracy of the output LaTeX format and ensure that LaTeX commands (such as \\section, \\cite, \\begin, \\item, etc.) are not modified. 
 - Do not translate the content within formulas and tables, and maintain the correctness of the LaTeX format. 
+- In LaTeX, the hash character # is a special character and must always be written as \\# unless it is a command parameter placeholder like #1 or #2. Never introduce a bare # that is not preceded by a backslash. 
+- The \\caption{{}} command must not contain blank lines (empty lines). Keep its content in a single paragraph without any empty line breaks. 
 === 
 The following is the LaTeX text fragment that needs to be translated: 
 
