@@ -319,6 +319,24 @@ class LaTeXParser:
             logger.warning(f"查找文件 {target_file} 时出错: {e}")
             return None
     
+    def _strip_sub_file_document_commands(self, content: str) -> str:
+        """
+        从子文件内容中移除文档级命令，避免合并后出现重复的
+        \\documentclass、\\begin{document}、\\end{document} 等
+
+        输入：
+        - content: 子文件内容（字符串）
+
+        输出：
+        - cleaned: 清理后的内容（字符串）
+        """
+        # 移除 \documentclass[...]{...} 或 \documentclass{...}
+        content = re.sub(r'\\documentclass(\[[^\]]*\])?\{[^}]*\}\s*', '', content)
+        # 移除 \begin{document} 和 \end{document}（及其周围空白行）
+        content = re.sub(r'\\begin\{document\}\s*', '', content)
+        content = re.sub(r'\\end\{document\}\s*', '', content)
+        return content
+
     def merge_tex_files_recursive(self, main_file: str, base_dir: str) -> str:
         """
         递归合并LaTeX文件
@@ -360,6 +378,8 @@ class LaTeXParser:
                 if actual_file:
                     # 递归合并子文件
                     sub_content = self.merge_tex_files_recursive(actual_file, base_dir)
+                    # 移除子文件中的文档级命令，避免重复的 \end{document} 等
+                    sub_content = self._strip_sub_file_document_commands(sub_content)
                     # 替换\input命令为文件内容
                     content = content[:start_pos] + sub_content + content[end_pos:]
                     logger.info(f"✓ 成功合并: {input_file}")
@@ -384,6 +404,8 @@ class LaTeXParser:
                 
                 if actual_file:
                     sub_content = self.merge_tex_files_recursive(actual_file, base_dir)
+                    # 移除子文件中的文档级命令，避免重复的 \end{document} 等
+                    sub_content = self._strip_sub_file_document_commands(sub_content)
                     # \include命令会自动添加分页，这里也添加
                     content = content[:start_pos] + f"\n\\clearpage\n{sub_content}\n" + content[end_pos:]
                     logger.info(f"✓ 成功包含: {include_file}")

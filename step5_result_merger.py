@@ -296,10 +296,6 @@ class LaTeXResultMerger:
                     
                     # 记录详细信息
                     logger.warning(f"环境 {env} 不平衡: begin={begin_count}, end={end_count}")
-                    
-                    # document环境不平衡是严重问题
-                    if env == 'document':
-                        check_result['critical_issues'].append(f'document环境不平衡')
             
             if not unmatched:
                 check_result['begin_end_balanced'] = True
@@ -462,6 +458,17 @@ class LaTeXResultMerger:
             
             print(f"✓ 合并完成，内容长度: {len(merged_content)} 字符")
             
+            # Step 1.5: 安全护栏 - 去除重复的 \end{document}
+            end_doc_count = len(re.findall(r'\\end\{document\}', merged_content))
+            if end_doc_count > 1:
+                logger.warning(f"检测到 {end_doc_count} 个 \\end{{document}}，仅保留最后一个")
+                # 保留最后一个 \end{document}，删除前面多余的
+                parts = merged_content.split(r'\end{document}')
+                # parts[-1] 是最后一个 \end{document} 之后的内容（通常为空）
+                merged_content = ''.join(parts[:-1]) + r'\end{document}' + parts[-1]
+                self.merge_stats['fixed_issues'] += end_doc_count - 1
+                print(f"✓ 移除了 {end_doc_count - 1} 个多余的 \\end{{document}}")
+            
             # Step 2: 格式修复
             if allow_format_fix:
                 print("\nStep 2: LaTeX格式修复...")
@@ -578,9 +585,8 @@ class LaTeXResultMerger:
                 
                 for item in structure_info:
                     if item['type'] == 'preserve':
-                        # 保护区域，直接添加原文
+                        # 保护区域，直接添加原文（不计入合并统计）
                         merged_content += item['content']
-                        self.merge_stats['merged_segments'] += 1
                     else:
                         # 翻译区域，使用翻译内容
                         if translate_index < len(translated_segments):

@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 # 导入GPT模型调用器
 from step4_gpt_model import GPTModelCaller
 from step7_trans_cache import TranslationCache
-from config import API_KEY, BASE_URL, LLM_MODEL
+from config import API_KEY, BASE_URL, LLM_MODEL, FALLBACK_MODELS
 
 # 配置日志
 logging.basicConfig(
@@ -56,7 +56,8 @@ class TranslationManager:
              llm_model: str = "",
              max_workers: int = 3,
              terms_file: str = "all_terms.json",
-             cache_dir: str = "./arxiv_cache"):
+             cache_dir: str = "./arxiv_cache",
+             fallback_models: List[Dict[str, str]] = None):
         """
         初始化翻译管理器
         
@@ -67,6 +68,8 @@ class TranslationManager:
         - max_workers: 最大并发线程数，默认3
         - terms_file: 术语词典文件路径，如 "all_terms.json"
         - cache_dir: 翻译缓存目录，如 "./arxiv_cache"
+        - fallback_models: 回退模型列表，当主模型质量不足时按序尝试
+          格式：[{"api_key": "...", "base_url": "...", "model": "..."}, ...]
         
         输出：无
         
@@ -86,12 +89,30 @@ class TranslationManager:
         else:
             self.terms_file = Path(terms_file)
         
-        # 初始化GPT调用器
+        # 初始化主模型调用器
         self.gpt_caller = GPTModelCaller(
             api_key=self.api_key,
             base_url=self.base_url,
             model=self.llm_model
         )
+
+        # 初始化回退模型调用器列表
+        # 格式：[(label, GPTModelCaller), ...]
+        raw_fallbacks = fallback_models if fallback_models is not None else FALLBACK_MODELS
+        self.fallback_callers: List[Tuple[str, GPTModelCaller]] = []
+        for fb in (raw_fallbacks or []):
+            label = f"{fb.get('base_url','')}/{fb.get('model','')}"
+            caller = GPTModelCaller(
+                api_key=fb.get('api_key', ''),
+                base_url=fb.get('base_url', ''),
+                model=fb.get('model', '')
+            )
+            self.fallback_callers.append((label, caller))
+        
+        if self.fallback_callers:
+            logger.info(f"已配置 {len(self.fallback_callers)} 个回退模型")
+        else:
+            logger.info("未配置回退模型，翻译失败时将返回原文")
 
         # 初始化翻译缓存管理器
         self.cache_manager = TranslationCache(cache_dir=self.cache_dir)
@@ -407,36 +428,86 @@ translated content
             logger.warning(f"修复内容时出错: {e}")
             return final_tex
     
-    def _call_llm_api(self, system_prompt: str, user_prompt: str, segment_index: int = 0) -> Tuple[bool, str, str]:
+    def _is_translation_valid(self, original: str, translation: str) -> bool:
+        """
+        检测翻译结果是否真正翻译成了中文
+
+        输入：
+        - original: 原始文本（英文）
+        - translation: 翻译结果
+
+        输出：
+        - is_valid: 是否有效（布尔值）
+
+        逻辑：若原文为英文（中文字符占比 < 5%），则翻译结果中
+        中文字符数 / 拉丁字母数 < 0.15 即判定为无效翻译（未完整翻译）。
+        """
+        try:
+            # 计算原文中的中文字符比例
+            orig_chinese = len(re.findall(r'[\u4e00-\u9fff]', original))
+            orig_alpha   = len(re.findall(r'[a-zA-Z]', original))
+            orig_total   = orig_chinese + orig_alpha
+
+            # 若原文本身就含大量中文（如已是中文文本），直接视为有效
+            if orig_total == 0 or orig_chinese / orig_total > 0.05:
+                return True
+
+            # 原文是英文；检查翻译中的中文字符数量
+            trans_chinese = len(re.findall(r'[\u4e00-\u9fff]', translation))
+            trans_alpha   = len(re.findall(r'[a-zA-Z]', translation))
+            trans_total   = trans_chinese + trans_alpha
+
+            if trans_total == 0:
+                return False  # 翻译结果为空
+
+            chinese_ratio = trans_chinese / trans_total
+
+            # 原文较短（纯命令/公式），宽松判断
+            if orig_alpha < 30:
+                return True
+
+            if chinese_ratio < 0.15:
+                logger.warning(
+                    f"翻译质量不足：中文字符占比 {chinese_ratio:.2%}，"
+                    f"中文字符数={trans_chinese}，拉丁字母数={trans_alpha}"
+                )
+                return False
+
+            return True
+
+        except Exception as e:
+            logger.warning(f"翻译质量检测时出错: {e}")
+            return True  # 检测出错时默认通过
+
+    def _call_llm_api(self, system_prompt: str, user_prompt: str, segment_index: int = 0,
+                       caller: 'GPTModelCaller' = None) -> Tuple[bool, str, str]:
         """
         调用LLM API进行翻译
         
         输入：
-        - system_prompt: 系统提示词字符串，如 "你是专业翻译员..."
+        - system_prompt: 系统提示词字符串
         - user_prompt: 用户提示词字符串，包含要翻译的内容
         - segment_index: 段落索引号，用于日志标识
+        - caller: 指定使用的 GPTModelCaller 实例，默认使用主模型
         
         输出：
         - success: 是否成功（布尔值）
         - result: 翻译结果（字符串）
         - error: 错误信息（字符串）
-        
-        这个函数调用实际的LLM服务进行文本翻译
         """
+        active_caller = caller if caller is not None else self.gpt_caller
         try:
-            logger.info(f"开始翻译段落 {segment_index}")
+            logger.info(f"开始翻译段落 {segment_index}（模型: {active_caller.model}）")
             
-            # 调用GPT模型进行翻译
-            success, translation, error = self.gpt_caller.call_gpt_sync(
+            success, translation, error = active_caller.call_gpt_sync(
                 user_prompt=user_prompt,
                 system_prompt=system_prompt,
-                temperature=0.3,  # 较低温度保证翻译稳定性
+                temperature=0.3,
                 max_tokens=4000
             )
             
             if success:
                 logger.info(f"段落 {segment_index} 翻译成功，长度: {len(translation)} 字符")
-                # 清理和修复翻译结果
                 cleaned_translation = self._clean_translation_result(translation)
                 return True, cleaned_translation, ""
             else:
@@ -465,44 +536,61 @@ translated content
         index, text, user_requirements, user_terms = segment_data
         
         try:
-            # 先检查缓存（需要arxiv_id，从用户术语中提取）
+            # 先检查缓存
             arxiv_id = user_terms.get('__arxiv_id__', None)
             
             if arxiv_id and self.cache_manager:
-                # 尝试从缓存获取翻译
                 cached_translation = self.cache_manager.get_cached_translation(
                     arxiv_id, index, text
                 )
                 if cached_translation:
-                    logger.info(f"段落 {index} 使用缓存翻译")
-                    return index, True, cached_translation, ""
+                    if self._is_translation_valid(text, cached_translation):
+                        logger.info(f"段落 {index} 使用缓存翻译")
+                        return index, True, cached_translation, ""
+                    else:
+                        logger.warning(f"段落 {index} 缓存翻译质量不足，重新翻译")
             
             # 生成翻译提示词
             system_prompt, user_prompt = self._generate_translation_prompt(
                 text, user_requirements, user_terms
             )
-            
-            # 调用LLM API
-            success, translation, error = self._call_llm_api(
-                system_prompt, user_prompt, index
-            )
-            
-            if success:
-                # 使用fix_content进行后处理（这是关键修复）
+
+            # 构建模型调用序列：主模型 + 回退模型
+            callers_to_try: List[Tuple[str, Any]] = [
+                (self.llm_model, self.gpt_caller)
+            ] + self.fallback_callers
+
+            last_error = ""
+            for model_label, caller in callers_to_try:
+                api_success, translation, api_error = self._call_llm_api(
+                    system_prompt, user_prompt, index, caller=caller
+                )
+                if not api_success:
+                    last_error = api_error
+                    logger.warning(f"段落 {index} 模型 [{model_label}] API调用失败: {api_error}，尝试下一个模型")
+                    continue
+
                 fixed_translation = self.fix_content(translation, text)
-                
-                # 保存到缓存
+
+                if not self._is_translation_valid(text, fixed_translation):
+                    last_error = f"模型 [{model_label}] 翻译质量不足（中文占比过低）"
+                    logger.warning(f"段落 {index} {last_error}，尝试下一个模型")
+                    continue
+
+                # 翻译成功，写入缓存
                 if arxiv_id and self.cache_manager:
                     self.cache_manager.update_single_translation(
                         arxiv_id, index, text, fixed_translation
                     )
-                    logger.info(f"段落 {index} 翻译完成并缓存")
+                    logger.info(f"段落 {index} 翻译完成并缓存（模型: {model_label}）")
                 else:
-                    logger.info(f"段落 {index} 翻译完成")
+                    logger.info(f"段落 {index} 翻译完成（模型: {model_label}）")
                 return index, True, fixed_translation, ""
-            else:
-                logger.error(f"段落 {index} 翻译失败: {error}")
-                return index, False, text, error  # 失败时返回原文
+
+            # 所有模型均失败
+            error_msg = f"段落 {index} 所有模型均翻译失败。最后错误: {last_error}"
+            logger.error(error_msg)
+            return index, False, text, error_msg
                 
         except Exception as e:
             error_msg = f"翻译段落 {index} 时出现异常: {e}"
@@ -616,16 +704,22 @@ translated content
             gpt_stats = self.gpt_caller.get_stats()
             print(f"- API调用统计: {gpt_stats}")
             
-            # 判断整体是否成功
-            overall_success = self.translation_stats['failed_segments'] == 0
+            # 判断整体是否成功：失败段落超过 50% 才认为整体失败
+            failed = self.translation_stats['failed_segments']
+            total  = len(segments)
+            overall_success = (failed / total) < 0.5 if total > 0 else True
             
-            if overall_success:
+            if failed == 0:
                 print("✓ 所有段落翻译成功")
+            elif overall_success:
+                print(f"⚠�  {failed}/{total} 个段落翻译失败，将使用原文替代")
+                print("失败的段落:")
+                for i, error in enumerate(errors):
+                    if error:
+                        print(f"  段落 {i}: {error}")
             else:
-                print(f"✗ {self.translation_stats['failed_segments']} 个段落翻译失败")
-                
-                # 显示失败的段落
-                print("\n失败的段落:")
+                print(f"✗ {failed}/{total} 个段落翻译失败，超过50%，整体失败")
+                print("失败的段落:")
                 for i, error in enumerate(errors):
                     if error:
                         print(f"  段落 {i}: {error}")

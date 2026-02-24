@@ -35,7 +35,7 @@ try:
     from step6_translation_manager import TranslationManager, translate_latex_segments
     from step5_result_merger import LaTeXResultMerger, merge_translation_result
     from step8_pdf_compiler import TranslationPDFCompiler, compile_translation_to_pdf
-    from config import API_KEY, BASE_URL, LLM_MODEL
+    from config import API_KEY, BASE_URL, LLM_MODEL, FALLBACK_MODELS
 
 except ImportError as e:
     print(f"模块导入失败: {e}")
@@ -71,7 +71,8 @@ class ArxivTranslator:
                  max_workers: int = 9,
                  max_token_limit: int = 800,
                  use_cache: bool = True,
-                 proxies: dict = None):
+                 proxies: dict = None,
+                 fallback_models: list = None):
         """
         初始化Arxiv翻译器
         
@@ -109,6 +110,8 @@ class ArxivTranslator:
         self.max_token_limit = max_token_limit
         self.use_cache = use_cache
         self.proxies = proxies or {}
+        # 回退模型：未指定时从 config 读取
+        self.fallback_models = fallback_models if fallback_models is not None else FALLBACK_MODELS
         
         # 初始化各个组件
         self.downloader = ArxivDownloader(
@@ -128,7 +131,8 @@ class ArxivTranslator:
             api_key=self.api_key,
             base_url=self.base_url,
             llm_model=self.llm_model,
-            max_workers=self.max_workers
+            max_workers=self.max_workers,
+            fallback_models=self.fallback_models
         )
         
         self.merger = LaTeXResultMerger()
@@ -291,18 +295,19 @@ class ArxivTranslator:
             
             details['translations'] = translations
             
-            if not success:
-                error_msg = f"Step 4 失败: 翻译过程出现严重错误"
-                details['errors'].extend(errors)
-                print(f"❌ {error_msg}")
-                return False, error_msg, details
-            
             # 统计翻译结果
-            successful_translations = sum(1 for i, error in enumerate(errors) if not error)
+            successful_translations = sum(1 for e in errors if not e)
             failed_translations = len(segments) - successful_translations
             
             self.translation_stats['translated_segments'] = successful_translations
             self.translation_stats['failed_segments'] = failed_translations
+
+            # 只有失败超过 50% 才中止整个流程
+            if not success:
+                error_msg = f"Step 4 失败: 翻译失败段落超过50%，请检查模型配置"
+                details['errors'].extend([e for e in errors if e])
+                print(f"\u274c {error_msg}")
+                return False, error_msg, details
             
             print(f"✅ Step 4 完成: 成功翻译 {successful_translations}/{len(segments)} 个段落")
             
