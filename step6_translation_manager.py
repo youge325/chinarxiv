@@ -645,6 +645,19 @@ translated content
             if arxiv_id:
                 enhanced_user_terms['__arxiv_id__'] = arxiv_id
                 logger.info(f"启用翻译缓存，arxiv_id: {arxiv_id}")
+
+                # 翻译前缓存覆盖率体检：识别历史缺失段并进行补翻
+                if self.cache_manager:
+                    before_coverage = self.cache_manager.get_cache_coverage(arxiv_id, segments)
+                    print("\n缓存覆盖率(翻译前):")
+                    print(f"- 总可翻译段: {before_coverage['total']}")
+                    print(f"- 有效命中: {before_coverage['valid_hits']}")
+                    print(f"- 缺失/失效: {before_coverage['missing']}")
+                    print(f"- 覆盖率: {before_coverage['coverage_ratio'] * 100:.1f}%")
+                    if before_coverage['missing_indices']:
+                        preview = before_coverage['missing_indices'][:10]
+                        suffix = "..." if len(before_coverage['missing_indices']) > 10 else ""
+                        print(f"- 待补翻索引: {preview}{suffix}")
             
             for i, segment in enumerate(segments):
                 task_data.append((i, segment, user_requirements, enhanced_user_terms))
@@ -691,6 +704,15 @@ translated content
             # 更新统计信息
             self.translation_stats['end_time'] = time.time()
             duration = self.translation_stats['end_time'] - self.translation_stats['start_time']
+
+            # 翻译后缓存覆盖率复检
+            if arxiv_id and self.cache_manager:
+                after_coverage = self.cache_manager.get_cache_coverage(arxiv_id, segments)
+                print("\n缓存覆盖率(翻译后):")
+                print(f"- 总可翻译段: {after_coverage['total']}")
+                print(f"- 有效命中: {after_coverage['valid_hits']}")
+                print(f"- 缺失/失效: {after_coverage['missing']}")
+                print(f"- 覆盖率: {after_coverage['coverage_ratio'] * 100:.1f}%")
             
             # 输出统计结果
             print(f"\n翻译完成统计:")

@@ -381,6 +381,68 @@ class TranslationCache:
                 "arxiv_id": arxiv_id,
                 "error": str(e)
             }
+
+    def get_cache_coverage(self, arxiv_id: str, segments: List[str]) -> Dict[str, Any]:
+        """
+        计算当前分段集合在缓存中的有效覆盖率
+
+        输入：
+        - arxiv_id: arxiv论文ID
+        - segments: 当前切分得到的可翻译段列表
+
+        输出：
+        - coverage: 覆盖率统计信息
+        """
+        coverage = {
+            "total": len(segments),
+            "valid_hits": 0,
+            "missing": 0,
+            "missing_indices": [],
+            "stale_indices": [],
+            "coverage_ratio": 0.0,
+        }
+
+        try:
+            if not segments:
+                coverage["coverage_ratio"] = 1.0
+                return coverage
+
+            cache_file_path = self._get_cache_file_path(arxiv_id)
+            cache_data = self._load_cache_file(cache_file_path)
+
+            segment_map = {
+                seg.get("index"): seg
+                for seg in cache_data.get("segments", [])
+                if isinstance(seg, dict)
+            }
+
+            for idx, text in enumerate(segments):
+                cached = segment_map.get(idx)
+                if not cached:
+                    coverage["missing_indices"].append(idx)
+                    continue
+
+                original_hash = self._calculate_text_hash(text)
+                cached_hash = cached.get("hash", "")
+                translation = cached.get("translation", "")
+
+                if original_hash == cached_hash and isinstance(translation, str) and translation.strip():
+                    coverage["valid_hits"] += 1
+                else:
+                    coverage["stale_indices"].append(idx)
+
+            coverage["missing_indices"].extend(coverage["stale_indices"])
+            coverage["missing_indices"] = sorted(set(coverage["missing_indices"]))
+            coverage["missing"] = len(coverage["missing_indices"])
+            coverage["coverage_ratio"] = coverage["valid_hits"] / coverage["total"] if coverage["total"] else 1.0
+            return coverage
+        except Exception as e:
+            logger.error(f"计算缓存覆盖率失败: {e}")
+            # 失败时保守处理为全缺失，确保不会漏翻
+            coverage["missing_indices"] = list(range(len(segments)))
+            coverage["missing"] = len(segments)
+            coverage["coverage_ratio"] = 0.0
+            return coverage
     
     def clear_cache(self, arxiv_id: str) -> bool:
         """

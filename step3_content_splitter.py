@@ -22,6 +22,11 @@ import numpy as np
 from typing import List, Tuple, Dict, Optional, Any
 from pathlib import Path
 
+try:
+    from config import SHORT_SEGMENT_MIN_LEN
+except Exception:
+    SHORT_SEGMENT_MIN_LEN = 24
+
 # 配置日志
 logging.basicConfig(
     level=logging.INFO,
@@ -258,7 +263,45 @@ def convert_to_linklist(text, mask):
             current_node = current_node.next
     return root
 
-def post_process(root):
+def should_translate_short_segment(text: str) -> bool:
+    """
+    判断短片段是否应当保留为可翻译区域
+
+    输入：
+    - text: 节点文本
+
+    输出：
+    - keep_translate: 是否保留翻译
+
+    规则：
+    1. 纯LaTeX命令/符号片段不翻译
+    2. 含明显英文语义（词数或字母数达到阈值）时翻译
+    """
+    s = text.strip()
+    if not s:
+        return False
+
+    # 纯命令型片段通常不应翻译
+    command_only = re.match(
+        r'^(?:\\[a-zA-Z]+\*?(?:\[[^\]]*\])?(?:\{[^{}]*\})?\s*)+$',
+        s,
+    )
+    if command_only:
+        return False
+
+    alpha_count = len(re.findall(r'[A-Za-z]', s))
+    word_count = len(re.findall(r"[A-Za-z][A-Za-z\-']*", s))
+    chinese_count = len(re.findall(r'[\u4e00-\u9fff]', s))
+
+    # 中文占主导的短片段一般无需翻译
+    if chinese_count > 0 and alpha_count < 6:
+        return False
+
+    # 含有一定语义密度的英文短句允许翻译
+    return word_count >= 3 or alpha_count >= 12
+
+
+def post_process(root, short_segment_min_len: int = SHORT_SEGMENT_MIN_LEN):
     """
     后处理链表，优化节点结构
     
@@ -270,11 +313,15 @@ def post_process(root):
     
     这个函数合并相邻的同类型节点，过滤过短的片段
     """
-    # 屏蔽空行和太短的句子
+    # 屏蔽空行和过短但无语义的片段
     node = root
     while node is not None:
-        if len(node.string.strip()) < 42:  # 过短的片段标记为保护
+        stripped = node.string.strip()
+        if len(stripped) == 0:
             node.preserve = True
+        elif len(stripped) < short_segment_min_len and not node.preserve:
+            if not should_translate_short_segment(node.string):
+                node.preserve = True
         node = node.next
     
     # 合并相邻的保护节点
@@ -299,7 +346,7 @@ class LaTeXContentSplitter:
     4. 支持反向操作和特殊处理
     """
     
-    def __init__(self, max_token_limit: int = 800):
+    def __init__(self, max_token_limit: int = 800, short_segment_min_len: int = SHORT_SEGMENT_MIN_LEN):
         """
         初始化切分器
         
@@ -311,9 +358,11 @@ class LaTeXContentSplitter:
         这个函数初始化切分器，设置分割参数和保护规则
         """
         self.max_token_limit = max_token_limit
+        self.short_segment_min_len = short_segment_min_len
         
         logger.info(f"LaTeX内容切分器初始化完成")
         logger.info(f"最大token限制: {self.max_token_limit}")
+        logger.info(f"短文本最小长度阈值: {self.short_segment_min_len}")
     
     def split_latex_with_full_protection(self, text: str, project_folder: str = "./work") -> Tuple[List[str], List[dict]]:
         """
@@ -456,7 +505,7 @@ class LaTeXContentSplitter:
             logger.info("第七阶段：转换为链表结构")
             
             root = convert_to_linklist(text, mask)
-            root = post_process(root)
+            root = post_process(root, self.short_segment_min_len)
             
             # === 第八阶段：提取翻译段落 ===
             logger.info("第八阶段：提取翻译段落")
