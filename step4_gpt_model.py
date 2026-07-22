@@ -52,7 +52,7 @@ class GPTModelCaller:
         
         输入：
         - api_key: OpenAI API密钥，如 "sk-xxx..."
-        - base_url: API基础URL，如 "https://api.openai.com" 或代理地址
+        - base_url: 包含API版本的基础URL，如 "https://api.openai.com/v1"
         - model: 模型名称，如 "gpt-4o-mini", "gpt-3.5-turbo"
         - timeout: 请求超时时间（秒），默认60秒
         - max_retries: 最大重试次数，默认3次
@@ -67,8 +67,8 @@ class GPTModelCaller:
         self.timeout = timeout
         self.max_retries = max_retries
         
-        # 构建完整的API端点
-        self.endpoint = f"{self.base_url}/v1/chat/completions"
+        # API版本由base_url配置；调用器只补全OpenAI兼容的聊天端点。
+        self.endpoint = f"{self.base_url}/chat/completions"
         
         # 设置请求头
         self.headers = {
